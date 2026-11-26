@@ -2681,7 +2681,7 @@ onMounted(async () => {
   load()
   if (!isUsageViewer.value) {
     const [proxiesResult, groupsResult] = await Promise.allSettled([
-      adminAPI.proxies.getAll(),
+      adminAPI.proxies.getAllWithCount(),
       adminAPI.groups.getAll(),
       loadUpstreamBillingProbeGlobalState()
     ])
