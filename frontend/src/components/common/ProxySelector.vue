@@ -248,10 +248,10 @@ const formatProxyProtocol = (protocol: Proxy['protocol']) => {
 const formatProxySummary = (proxy: Proxy) => `${formatProxyProtocol(proxy.protocol)} · ${proxy.host}:${proxy.port}`
 
 const filteredProxies = computed(() => {
-  if (!searchQuery.value) {
+  const query = searchQuery.value.trim().toLowerCase()
+  if (!query) {
     return props.proxies
   }
-  const query = searchQuery.value.toLowerCase()
   return props.proxies.filter((proxy) => {
     const name = proxy.name.toLowerCase()
     const host = proxy.host.toLowerCase()
