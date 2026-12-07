@@ -2724,7 +2724,20 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(input opena
 	// The ChatGPT OAuth upstream may omit Content-Type while still sending SSE,
 	// so OAuth accounts also fall back to the body framing (same rule as
 	// handleNonStreamingResponse).
-	if isEventStreamResponse(resp.Header) || (account != nil && account.Type == AccountTypeOAuth && bodyHasSSEFraming(body)) {
+	bodyLooksLikeSSE := bodyHasSSEFraming(body)
+	if isEventStreamResponse(resp.Header) {
+		// A complete JSON document can arrive with text/event-stream; keep the
+		// JSON path when the body carries usage so the request is not recorded
+		// with zero usage through the SSE bridge (#9267).
+		if bodyLooksLikeSSE {
+			input.body = body
+			return s.handlePassthroughSSEToJSON(input)
+		}
+		if _, usageOK := extractOpenAIUsageFromJSONBytes(body); !usageOK {
+			input.body = body
+			return s.handlePassthroughSSEToJSON(input)
+		}
+	} else if account != nil && account.Type == AccountTypeOAuth && bodyLooksLikeSSE {
 		input.body = body
 		return s.handlePassthroughSSEToJSON(input)
 	}
@@ -2747,6 +2760,13 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(input opena
 	if contentType == "" {
 		contentType = "application/json"
 	}
+	// The body was accepted as JSON above, so a text/event-stream declaration
+	// on the upstream response would make clients parse the JSON as SSE.
+	// Set the header explicitly: c.Data keeps an existing Content-Type that
+	// writeOpenAIPassthroughResponseHeaders copied from the upstream.
+	if isEventStreamResponse(resp.Header) {
+		contentType = "application/json"
+	}
 	if input.originalModel != "" && input.mappedModel != "" && input.originalModel != input.mappedModel {
 		body = s.replaceModelInResponseBody(body, input.mappedModel, input.originalModel)
 	}
@@ -2762,6 +2782,9 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(input opena
 	}
 	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
+		if isEventStreamResponse(resp.Header) {
+			c.Writer.Header().Set("Content-Type", contentType)
+		}
 		c.Data(resp.StatusCode, contentType, body)
 	}
 	s.noteStagedOpenAICodexTurnStateCommitted(c, input.account, resp.Header)
