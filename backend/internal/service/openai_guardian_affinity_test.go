@@ -365,7 +365,11 @@ func TestOpenAIGatewayService_PreviousResponseHonorsGroupAndRequiredPrivacy(t *t
 			directSelection, directErr := svc.SelectAccountByPreviousResponseID(
 				context.Background(), &groupID, responseID, codexAutoReviewModel, nil, false,
 			)
-			require.NoError(t, directErr)
+			if tc.groupErr != nil {
+				require.ErrorIs(t, directErr, ErrProfitControlUnavailable)
+			} else {
+				require.NoError(t, directErr)
+			}
 			require.Nil(t, directSelection, "the previous-response helper must enforce fresh group/privacy state")
 
 			selection, decision, err := svc.SelectAccountWithSchedulerForCapability(
@@ -373,16 +377,21 @@ func TestOpenAIGatewayService_PreviousResponseHonorsGroupAndRequiredPrivacy(t *t
 				nil, OpenAIUpstreamTransportAny, OpenAIEndpointCapabilityResponses,
 				false, false, true,
 			)
-			require.NoError(t, err)
-			require.NotNil(t, selection)
-			require.Equal(t, fallback.ID, selection.Account.ID)
+			if tc.groupErr != nil {
+				require.ErrorIs(t, err, ErrProfitControlUnavailable)
+				require.Nil(t, selection, "unavailable group policy must not route to a fallback account")
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, selection)
+				require.Equal(t, fallback.ID, selection.Account.ID)
+			}
 			require.NotEqual(t, openAIAccountScheduleLayerPreviousResponse, decision.Layer)
 			require.Zero(t, repo.setErrorCalls)
 			require.False(t, svc.isOpenAIAccountRequestRuntimeBlocked(&accounts[0], codexAutoReviewModel))
 			boundAccountID, getErr := store.GetResponseAccount(context.Background(), groupID, responseID)
 			require.NoError(t, getErr)
 			require.Equal(t, tc.boundAccount.ID, boundAccountID, "transient policy misses must preserve the response binding")
-			if selection.ReleaseFunc != nil {
+			if selection != nil && selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 			}
 		})
