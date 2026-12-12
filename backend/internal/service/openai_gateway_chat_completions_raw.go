@@ -113,13 +113,22 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	if normalizedBody, normalized := NormalizeGLMOpenAIReasoningEffort(upstreamBody, upstreamModel); normalized {
 		upstreamBody = normalizedBody
 	}
-	// GPT-6.2 rejects the same sampling fields on both API protocols.
-	if openai.GPT62ModelID(upstreamModel) != "" {
+	// Apply the model's sampling contract after mapping on the raw Chat path too.
+	if openai.GPT62ModelID(upstreamModel) != "" || openai.GPT63ModelID(upstreamModel) != "" {
 		normalizedBody, _, err := normalizeGPT6ResponsesSampling(upstreamBody, upstreamModel)
 		if err != nil {
-			return nil, fmt.Errorf("normalize GPT-6.2 chat sampling: %w", err)
+			return nil, fmt.Errorf("normalize GPT-6 chat sampling: %w", err)
 		}
 		upstreamBody = normalizedBody
+	}
+	if cappedBody, changed, policyErr := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, upstreamModel, upstreamBody); policyErr != nil {
+		if IsReasoningEffortPolicyDenied(policyErr) {
+			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+			writeChatCompletionsError(c, http.StatusForbidden, "permission_error", policyErr.Error())
+		}
+		return nil, policyErr
+	} else if changed {
+		upstreamBody = cappedBody
 	}
 
 	// 4. Apply OpenAI fast policy on the CC body
