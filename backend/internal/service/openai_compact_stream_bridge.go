@@ -133,10 +133,33 @@ func writeOpenAICompactSSEFailureWithCode(c *gin.Context, statusCode int, code, 
 }
 
 func writeOpenAICompactSSEFailureEvent(c *gin.Context, statusCode int, opsErrType, code, message string) {
+	writeOpenAICompactSSEFailureEventWithOptions(c, statusCode, openAICompactSSEFailureOptions{
+		opsErrType: opsErrType, code: code, message: message,
+	})
+}
+
+type openAICompactSSEFailureOptions struct {
+	opsErrType    string
+	code          string
+	message       string
+	requestScoped bool
+}
+
+func writeOpenAICompactSSEFailureEventWithOptions(c *gin.Context, statusCode int, options openAICompactSSEFailureOptions) {
 	if c == nil {
 		return
 	}
-	MarkOpsStreamError(c, opsErrType, message, statusCode)
+	if options.requestScoped {
+		MarkOpsStreamErrorValue(c, OpsStreamError{
+			ErrType:        options.opsErrType,
+			Code:           options.code,
+			Message:        options.message,
+			IntendedStatus: statusCode,
+			RequestScoped:  true,
+		})
+	} else {
+		MarkOpsStreamError(c, options.opsErrType, options.message, statusCode)
+	}
 	model := ""
 	if c.Request != nil {
 		ctx := c.Request.Context()
@@ -156,8 +179,8 @@ func writeOpenAICompactSSEFailureEvent(c *gin.Context, statusCode int, opsErrTyp
 			"status":     "failed",
 			"output":     []any{},
 			"error": map[string]any{
-				"code":    code,
-				"message": message,
+				"code":    options.code,
+				"message": options.message,
 			},
 		},
 	})
