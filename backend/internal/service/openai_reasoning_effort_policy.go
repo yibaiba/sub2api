@@ -521,8 +521,8 @@ func sanitizeGroupReasoningEffortPolicy(group *Group) {
 // known effort levels or rejects the request when the group is configured to
 // deny values above the ceiling. A mapping whose target is deny rejects the
 // request when that source value is present. Omitted values remain untouched
-// so upstream defaults stay in control. It understands both OpenAI and
-// Anthropic request field shapes, including Responses input[] configuration_update
+// unless GPT-6.3 explicitly selects Persistent mode, which exceeds fixed ceilings.
+// It understands OpenAI and Anthropic request fields, including input[] configuration_update
 // items used by Codex CLI for mid-session reasoning effort updates.
 func ApplyReasoningEffortPolicy(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit string) ([]byte, bool, error) {
 	return applyReasoningEffortPolicy(body, "", maxEffort, mappings, overLimit, false)
@@ -653,7 +653,14 @@ func applyReasoningEffortPolicy(body []byte, modelOverride, maxEffort string, ma
 		}
 	}
 
-	return result, changed, nil
+	capped, persistentChanged, err := applyGPT63OfficialPersistentCeiling(result, requestModel, gpt63PersistentCeiling{
+		maxEffort: canonicalMax,
+		deny:      deny,
+	})
+	if err != nil {
+		return body, false, err
+	}
+	return capped, changed || persistentChanged, nil
 }
 
 func applyOpenAIWSReasoningEffortPolicy(payload []byte, hooks *OpenAIWSIngressHooks) ([]byte, error) {
@@ -671,7 +678,8 @@ func applyOpenAIWSReasoningEffortPolicy(payload []byte, hooks *OpenAIWSIngressHo
 }
 
 // enforceOpenAIWSGPT63PersistentCeiling enforces max_reasoning_effort on GPT-6.3
-// Persistent mode ("disabled") once the frame's effective model is resolved
+// Persistent mode (Codex disabled effort or the public API experimental object)
+// once the frame's effective model is resolved
 // (after session-model inheritance or channel/account model_mapping).
 func enforceOpenAIWSGPT63PersistentCeiling(payload []byte, model string, hooks *OpenAIWSIngressHooks) ([]byte, error) {
 	if hooks == nil || strings.TrimSpace(hooks.MaxReasoningEffort) == "" || openai.GPT63ModelID(model) == "" {
@@ -688,7 +696,7 @@ func enforceOpenAIWSGPT63PersistentCeiling(payload []byte, model string, hooks *
 }
 
 // enforceOpenAIGPT63PersistentCeilingFromContext enforces the group's
-// max_reasoning_effort ceiling on GPT-6.3 Persistent mode ("disabled") once
+// max_reasoning_effort ceiling on both GPT-6.3 Persistent wire formats once
 // upstreamModel is resolved (after channel/account model_mapping), without
 // re-applying ReasoningEffortMappings.
 func enforceOpenAIGPT63PersistentCeilingFromContext(ctx context.Context, account *Account, upstreamModel string, body []byte) ([]byte, bool, error) {

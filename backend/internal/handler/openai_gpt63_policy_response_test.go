@@ -16,12 +16,16 @@ import (
 )
 
 func TestOpenAIGPT63PersistentDenialPreservesJSONResponse(t *testing.T) {
-	for _, passthrough := range []bool{false, true} {
-		name := "native"
-		if passthrough {
-			name = "passthrough"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, reasoning string
+		passthrough     bool
+	}{
+		{"native Codex", `{"effort":"disabled"}`, false},
+		{"passthrough Codex", `{"effort":"disabled"}`, true},
+		{"native official API", `{"experimental":{"persistent":{"deadline":"24h"}}}`, false},
+		{"passthrough official API", `{"experimental":{"persistent":{"deadline":"24h"}}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			gateway := service.NewOpenAIGatewayService(
 				nil, nil, nil, nil, nil, nil, nil, &config.Config{},
 				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
@@ -29,13 +33,13 @@ func TestOpenAIGPT63PersistentDenialPreservesJSONResponse(t *testing.T) {
 			account := &service.Account{
 				ID: 1, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
 				Credentials: map[string]any{"api_key": "sk-test", "base_url": "https://api.openai.com/v1"},
-				Extra:       map[string]any{"openai_passthrough": passthrough},
+				Extra:       map[string]any{"openai_passthrough": tc.passthrough},
 			}
 			ctx := context.WithValue(context.Background(), ctxkey.Group, &service.Group{
 				ID: 1, Platform: service.PlatformOpenAI, Status: service.StatusActive, Hydrated: true,
 				MaxReasoningEffort: "high", MaxReasoningEffortOverLimit: service.ReasoningEffortOverLimitDeny,
 			})
-			body := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled"},"input":"hi"}`)
+			body := []byte(`{"model":"gpt-6.3-astra","reasoning":` + tc.reasoning + `,"input":"hi"}`)
 			recorder := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(recorder)
 			c.Request = httptest.NewRequest(http.MethodPost, EndpointResponses, strings.NewReader(string(body))).WithContext(ctx)
