@@ -116,3 +116,45 @@ func TestGPT63OfficialPersistentPolicyPreservesNonPersistentFields(t *testing.T)
 		require.Equal(t, body, got)
 	}
 }
+
+func TestGPT63PersistentPolicyUsesLatestRecognizedConfiguration(t *testing.T) {
+	const persistent = `{"type":"configuration_update","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`
+	const low = `{"type":"configuration_update","reasoning":{"effort":"low"}}`
+	const disabled = `{"type":"configuration_update","reasoning":{"effort":"disabled"}}`
+	for _, tc := range []struct {
+		name, input, denied string
+		active              int
+	}{
+		{"superseded official", persistent + `,` + low, "", -1},
+		{"latest official", disabled + `,` + persistent, "persistent", 1},
+		{"latest Codex", persistent + `,` + disabled, "disabled", 1},
+		{"empty update", persistent + `,{"type":"configuration_update","reasoning":{}}`, "persistent", 0},
+		{"unknown effort", persistent + `,{"type":"configuration_update","reasoning":{"effort":"bogus"}}`, "persistent", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"model":"gpt-6.3-astra","input":[` + tc.input + `]}`)
+			got, changed, err := ApplyOpenAIReasoningEffortPolicy(body, "high", nil, ReasoningEffortOverLimitDeny)
+			require.Equal(t, body, got)
+			require.False(t, changed)
+			if tc.denied == "" {
+				require.NoError(t, err)
+				return
+			}
+			var denied *ReasoningEffortOverLimitError
+			require.ErrorAs(t, err, &denied)
+			require.Equal(t, tc.denied, denied.Requested)
+			got, changed, err = ApplyOpenAIReasoningEffortPolicy(body, "high", nil, ReasoningEffortOverLimitDowngrade)
+			require.NoError(t, err)
+			require.True(t, changed)
+			for index, original := range gjson.GetBytes(body, "input").Array() {
+				path := fmt.Sprintf("input.%d", index)
+				if index != tc.active {
+					require.Equal(t, original.Raw, gjson.GetBytes(got, path).Raw)
+					continue
+				}
+				require.Equal(t, "high", gjson.GetBytes(got, path+".reasoning.effort").String())
+				require.False(t, gjson.GetBytes(got, path+".reasoning.experimental.persistent").Exists())
+			}
+		})
+	}
+}

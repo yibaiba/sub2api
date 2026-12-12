@@ -373,6 +373,14 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		if actualModel == "" {
 			actualModel = reqModel
 		}
+		if compactModelFallbackRetried {
+			normalized, retryErr := normalizeOpenAICompactRetryBody(ctx, body, openAICompactRetryTarget{account: account, model: actualModel, client: c})
+			if retryErr != nil {
+				return nil, retryErr
+			}
+			body = normalized
+			reasoningEffort = extractOpenAIReasoningEffortFromBody(body, actualModel, reqModel)
+		}
 		SetOpsUpstreamModel(c, actualModel)
 		upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
 		syncOpenAIResponsesInstructionsEcho(c, body)

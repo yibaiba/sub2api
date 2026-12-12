@@ -19,7 +19,7 @@ func applyGPT63OfficialPersistentCeiling(body []byte, model string, policy gpt63
 	if policy.maxEffort == "" || openai.GPT63ModelID(model) == "" {
 		return body, false, nil
 	}
-	paths := gpt63OfficialPersistentReasoningPaths(body)
+	paths := gpt63OfficialPersistentReasoningPaths(body, model)
 	if len(paths) == 0 {
 		return body, false, nil
 	}
@@ -37,24 +37,15 @@ func applyGPT63OfficialPersistentCeiling(body []byte, model string, policy gpt63
 	return result, true, nil
 }
 
-func gpt63OfficialPersistentReasoningPaths(body []byte) []string {
+func gpt63OfficialPersistentReasoningPaths(body []byte, model string) []string {
 	view := parseRawJSONView(body)
 	var paths []string
 	if view.Get("reasoning.experimental.persistent").IsObject() {
 		paths = append(paths, "reasoning")
 	}
-	input := view.Get("input")
-	if !input.IsArray() {
-		return paths
+	if active := latestOpenAIReasoningConfigurationUpdate(body, model); active.persistent {
+		paths = append(paths, fmt.Sprintf("input.%d.reasoning", active.index))
 	}
-	index := 0
-	input.ForEach(func(_, item gjson.Result) bool {
-		if item.Get("type").String() == responsesConfigurationUpdate && item.Get("reasoning.experimental.persistent").IsObject() {
-			paths = append(paths, fmt.Sprintf("input.%d.reasoning", index))
-		}
-		index++
-		return true
-	})
 	return paths
 }
 

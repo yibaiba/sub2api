@@ -606,46 +606,16 @@ func applyReasoningEffortPolicy(body []byte, modelOverride, maxEffort string, ma
 	}
 
 	if bytes.Contains(result, []byte(responsesConfigurationUpdate)) || JSONMayEscapePlainASCII(result) {
-		input := parseRawJSONView(result).Get("input")
-		if input.IsArray() {
-			type inputEffortMutation struct {
-				index  int
-				effort string
+		active := latestOpenAIReasoningConfigurationUpdate(result, requestModel)
+		if active.index >= 0 && !active.persistent {
+			effective, mutated, err := evaluateEffort(active.effort)
+			if err != nil {
+				return body, false, err
 			}
-			var mutations []inputEffortMutation
-			var inputPolicyErr error
-			idx := 0
-			input.ForEach(func(_, item gjson.Result) bool {
-				curIdx := idx
-				idx++
-				if item.Get("type").Str != responsesConfigurationUpdate {
-					return true
-				}
-				field := item.Get("reasoning.effort")
-				if !field.Exists() || field.Type != gjson.String {
-					return true
-				}
-				original := strings.TrimSpace(field.String())
-				if original == "" {
-					return true
-				}
-				effective, mutated, err := evaluateEffort(original)
+			if mutated {
+				updated, err := sjson.SetBytes(result, fmt.Sprintf("input.%d.reasoning.effort", active.index), effective)
 				if err != nil {
-					inputPolicyErr = err
-					return false
-				}
-				if mutated {
-					mutations = append(mutations, inputEffortMutation{index: curIdx, effort: effective})
-				}
-				return true
-			})
-			if inputPolicyErr != nil {
-				return body, false, inputPolicyErr
-			}
-			for _, m := range mutations {
-				updated, err := sjson.SetBytes(result, fmt.Sprintf("input.%d.reasoning.effort", m.index), m.effort)
-				if err != nil {
-					continue
+					return body, false, fmt.Errorf("set active reasoning effort: %w", err)
 				}
 				result = updated
 				changed = true
@@ -682,6 +652,11 @@ func applyOpenAIWSReasoningEffortPolicy(payload []byte, hooks *OpenAIWSIngressHo
 // once the frame's effective model is resolved
 // (after session-model inheritance or channel/account model_mapping).
 func enforceOpenAIWSGPT63PersistentCeiling(payload []byte, model string, hooks *OpenAIWSIngressHooks) ([]byte, error) {
+	normalized, err := normalizeGPT63ResponsesRequest(payload, model)
+	if err != nil {
+		return payload, err
+	}
+	payload = normalized
 	if hooks == nil || strings.TrimSpace(hooks.MaxReasoningEffort) == "" || openai.GPT63ModelID(model) == "" {
 		return payload, nil
 	}
