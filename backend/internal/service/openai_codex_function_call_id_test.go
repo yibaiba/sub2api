@@ -267,3 +267,31 @@ func TestFilterCodexInput_PreservesVideoReadCallIDs(t *testing.T) {
 		require.NotContains(t, filtered[1].(map[string]any), "name", "video_read_call_output %+v", opts)
 	}
 }
+
+func TestFilterCodexInput_VideoCallIDs(t *testing.T) {
+	for _, typ := range []string{
+		"video_metadata_call", "video_metadata_call_output",
+		"video_read_call", "video_read_call_output",
+	} {
+		t.Run(typ, func(t *testing.T) {
+			for _, opts := range []codexInputFilterOptions{
+				{},
+				{PreserveReferences: true},
+				{PreserveCallIDs: true},
+				{PreserveReferences: true, PreserveCallIDs: true},
+			} {
+				input := []any{
+					map[string]any{"type": typ, "call_id": "call_video"},
+					map[string]any{"type": typ, "id": "vrc_other"},
+					map[string]any{"type": "item_reference", "id": "call_video"},
+				}
+				filtered := filterCodexInputWithOptions(input, opts)
+				require.Equal(t, "call_video", filtered[0].(map[string]any)["call_id"], "options: %+v", opts)
+				require.NotContains(t, filtered[1], "call_id", "must not derive a video call ID from the item ID")
+				if opts.PreserveReferences {
+					require.Equal(t, "call_video", filtered[2].(map[string]any)["id"])
+				}
+			}
+		})
+	}
+}

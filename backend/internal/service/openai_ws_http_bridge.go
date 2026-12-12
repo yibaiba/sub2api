@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 const (
@@ -261,15 +262,33 @@ type openAIWSToolCallReplayCollector struct {
 	reserve  func(int) bool
 	disabled bool
 	overflow bool
+	hasVideo bool
 }
 
-func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []byte) {
+func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []byte) error {
 	if c.disabled || c.overflow {
-		return
+		return nil
 	}
+	var replayErr error
 	forEachOpenAIWSReplayOutputItem(eventType, message, func(item gjson.Result) bool {
+		// Video replay requires the entire output in order, including encrypted
+		// reasoning. A client read can omit execution in the response, but the
+		// replayed input must specify it. Only patch our copy of the item.
+		typ := item.Get("type").String()
+		if isCodexVideoCallItemType(typ) {
+			c.hasVideo = true
+			if typ == "video_read_call" && item.Get("execution").Type == gjson.Null &&
+				item.Get("video_id").String() != "" && item.Get("file_id").String() == "" {
+				raw, err := sjson.Set(item.Raw, "execution", "client")
+				if err != nil {
+					replayErr = fmt.Errorf("normalize video replay execution: %w", err)
+					return false
+				}
+				item = gjson.Parse(raw)
+			}
+		}
 		c.all.addItem(item)
-		if !c.all.overflow {
+		if !c.hasVideo && !c.all.overflow {
 			c.addItem(item)
 		}
 		c.overflow = c.overflow || c.all.overflow
@@ -279,6 +298,7 @@ func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []b
 		}
 		return !c.overflow
 	})
+	return replayErr
 }
 
 func forEachOpenAIWSReplayOutputItem(eventType string, message []byte, add func(gjson.Result) bool) {
@@ -298,6 +318,9 @@ func forEachOpenAIWSReplayOutputItem(eventType string, message []byte, add func(
 
 // Items and AllItems return independent slice headers with immutable item bytes.
 func (c *openAIWSToolCallReplayCollector) Items() []json.RawMessage {
+	if c.hasVideo {
+		return c.AllItems()
+	}
 	return slices.Clone(c.items)
 }
 
@@ -864,7 +887,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if stamped, changed := createdAtStamper.Stamp(upstreamMessage, eventType); changed {
 			upstreamMessage = stamped
 		}
-		replayCollector.AddEvent(eventType, upstreamMessage)
+		if err := replayCollector.AddEvent(eventType, upstreamMessage); err != nil {
+			return resultWithUsage(), err
+		}
 
 		var upstreamEventErr error
 		if officialOpenAIResponses && bareErrorPending && (eventType == "response.completed" || eventType == "response.done") {
