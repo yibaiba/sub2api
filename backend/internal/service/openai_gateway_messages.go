@@ -969,6 +969,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	defer close(done)
 
 	var parser openAICompatSSEFrameParser
+	terminalState := openAICompatBufferedTerminalState{account: account}
 	for {
 		select {
 		case ev, ok := <-events:
@@ -985,7 +986,8 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 						s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
 						acc.ProcessEvent(&event)
 						recordPrior(&event)
-						if response := openAICompatTerminalResponse(&event, []byte(payload)); isOpenAICompatResponsesTerminalEvent(event.Type) && response != nil {
+						terminal := terminalState.observe(&event, []byte(payload))
+						if response := terminal.response; response != nil {
 							if event.Usage != nil {
 								usage = copyOpenAIUsageFromResponsesUsage(event.Usage)
 								if response.Usage == nil {
@@ -996,11 +998,12 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 								usage = copyOpenAIUsageFromResponsesUsage(response.Usage)
 							}
 							outputSlots.fillTerminalOutput(event.Type, response)
-							return response, usage, acc, prior, event.Type, []byte(payload), nil
+							return response, usage, acc, prior, terminal.eventType, terminal.payload, nil
 						}
 					}
 				}
-				return nil, usage, acc, prior, "", nil, nil
+				pending := terminalState.pending
+				return pending.response, usage, acc, prior, pending.eventType, pending.payload, nil
 			}
 			resetTimeout()
 			if ev.err != nil {
@@ -1014,7 +1017,8 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 			}
 
 			if isOpenAICompatDoneSentinelLine(ev.line) {
-				return nil, usage, acc, prior, "", nil, nil
+				pending := terminalState.pending
+				return pending.response, usage, acc, prior, pending.eventType, pending.payload, nil
 			}
 			frame, ok := parser.AddLine(ev.line)
 			if !ok {
@@ -1037,7 +1041,8 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 			acc.ProcessEvent(&event)
 			recordPrior(&event)
 
-			if response := openAICompatTerminalResponse(&event, []byte(payload)); isOpenAICompatResponsesTerminalEvent(event.Type) && response != nil {
+			terminal := terminalState.observe(&event, []byte(payload))
+			if response := terminal.response; response != nil {
 				if event.Usage != nil {
 					usage = copyOpenAIUsageFromResponsesUsage(event.Usage)
 					if response.Usage == nil {
@@ -1048,7 +1053,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 					usage = copyOpenAIUsageFromResponsesUsage(response.Usage)
 				}
 				outputSlots.fillTerminalOutput(event.Type, response)
-				return response, usage, acc, prior, event.Type, []byte(payload), nil
+				return response, usage, acc, prior, terminal.eventType, terminal.payload, nil
 			}
 
 		case <-timeoutCh:
@@ -1057,6 +1062,9 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 				zap.String("request_id", requestID),
 				zap.Duration("interval", streamInterval),
 			)
+			if pending := terminalState.pending; pending.response != nil {
+				return pending.response, usage, acc, prior, pending.eventType, pending.payload, nil
+			}
 			return nil, usage, acc, prior, "", nil, fmt.Errorf("stream data interval timeout")
 		}
 	}

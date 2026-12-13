@@ -2187,14 +2187,7 @@ func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, sou
 	if responseID == "" {
 		responseID = "resp_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	}
-	errorType := strings.TrimSpace(gjson.GetBytes(source, "error.type").String())
-	if errorType == "" {
-		errorType = strings.TrimSpace(gjson.GetBytes(source, "response.error.type").String())
-	}
-	code := strings.TrimSpace(gjson.GetBytes(source, "error.code").String())
-	if code == "" {
-		code = strings.TrimSpace(gjson.GetBytes(source, "response.error.code").String())
-	}
+	errorType, code, _ := extractOpenAISSETerminalErrorFields(nil, source)
 	if code == "" {
 		code = "upstream_error"
 	}
