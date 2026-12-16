@@ -382,6 +382,9 @@ func chatChunkStartsResponsesOutput(chunk *apicompat.ChatCompletionsChunk) bool 
 		return false
 	}
 	for _, choice := range chunk.Choices {
+		if choice.Delta.Refusal != nil && *choice.Delta.Refusal != "" {
+			return true
+		}
 		if choice.Delta.Content != nil || choice.Delta.ReasoningContent != nil || len(choice.Delta.ToolCalls) > 0 {
 			return true
 		}
