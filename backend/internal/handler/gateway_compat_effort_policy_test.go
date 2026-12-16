@@ -25,16 +25,87 @@ import (
 )
 
 func TestOpenAIResponsesUsageReportsConfigurationUpdateEffort(t *testing.T) {
-	const input = `[{"role":"user","content":"hello"},{"type":"configuration_update","reasoning":{"effort":"high"}}]`
-	const body = `{"model":"gpt-6.1-sol","input":` + input + `,"reasoning":{"effort":"medium"}}`
+	for _, tc := range []struct {
+		name, model, pinned, requested, ceiling, forwarded string
+	}{
+		{"current turn", "gpt-6.1-sol", "medium", "high", "", "high"},
+		{"Astra Max", "gpt-6.3-astra", "xhigh", "max", "", "max"},
+		{"Astra capped", "gpt-6.3-astra", "low", "max", "high", "high"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const input = `[{"role":"user","content":"hello"},{"type":"configuration_update","reasoning":{"effort":%q}}]`
+			body := fmt.Sprintf(`{"model":%q,"input":%s,"reasoning":{"effort":%q}}`, tc.model, fmt.Sprintf(input, tc.requested), tc.pinned)
+			wire, usage := captureResponsesEffortUsage(t, tc.model, body, tc.ceiling)
+			require.Equal(t, tc.pinned, gjson.GetBytes(wire, "reasoning.effort").String())
+			require.JSONEq(t, fmt.Sprintf(input, tc.forwarded), gjson.GetBytes(wire, "input").Raw)
+			require.NotNil(t, usage.RequestedReasoningEffort)
+			require.Equal(t, tc.requested, *usage.RequestedReasoningEffort)
+			require.NotNil(t, usage.ReasoningEffort)
+			require.Equal(t, tc.forwarded, *usage.ReasoningEffort)
+			user := dto.UsageLogFromService(usage)
+			require.NotNil(t, user.ReasoningEffort)
+			require.Equal(t, tc.requested, *user.ReasoningEffort)
+			admin := dto.UsageLogFromServiceAdmin(usage)
+			if tc.requested == tc.forwarded {
+				require.Nil(t, admin.UpstreamReasoningEffort)
+			} else {
+				require.NotNil(t, admin.UpstreamReasoningEffort)
+				require.Equal(t, tc.forwarded, *admin.UpstreamReasoningEffort)
+			}
+		})
+	}
+}
+
+func TestResponsesPersistentUsageAfterPolicy(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	for _, tc := range []struct{ name, reasoning string }{
+		{"codex", `{"effort":"disabled"}`},
+		{"official", `{"experimental":{"persistent":{}}}`},
+	} {
+		for _, ceiling := range []string{"", "high"} {
+			t.Run(tc.name+"/ceiling="+ceiling, func(t *testing.T) {
+				body := fmt.Sprintf(`{"model":%q,"reasoning":{"effort":"low"},"input":[{"role":"user","content":"hello"},{"type":"configuration_update","reasoning":%s}]}`, model, tc.reasoning)
+				wire, usage := captureResponsesEffortUsage(t, model, body, ceiling)
+				require.Equal(t, "low", gjson.GetBytes(wire, "reasoning.effort").String())
+				want, sent := "persistent", tc.reasoning
+				if ceiling != "" {
+					want, sent = ceiling, `{"effort":"high"}`
+				}
+				require.JSONEq(t, sent, gjson.GetBytes(wire, "input.1.reasoning").Raw)
+				require.Equal(t, &want, usage.ReasoningEffort)
+				require.NotNil(t, usage.RequestedReasoningEffort)
+				require.Equal(t, "persistent", *usage.RequestedReasoningEffort)
+				if ceiling != "" {
+					require.Equal(t, &want, dto.UsageLogFromServiceAdmin(usage).UpstreamReasoningEffort)
+				}
+			})
+		}
+	}
+}
+
+func TestResponsesMappedPersistentUsageAfterPolicy(t *testing.T) {
+	const body = `{"model":"public","reasoning":{"effort":"low"},"input":[{"role":"user","content":"go"},{"type":"configuration_update","reasoning":{"experimental":{"persistent":{}}}}]}`
+	wire, usage := captureResponsesEffortUsage(t, "gpt-6.3-astra", body, "high")
+	require.Equal(t, "high", gjson.GetBytes(wire, "input.1.reasoning.effort").String())
+	require.NotNil(t, usage.RequestedReasoningEffort)
+	require.Equal(t, "persistent", *usage.RequestedReasoningEffort)
+	require.NotNil(t, usage.ReasoningEffort)
+	require.Equal(t, "high", *usage.ReasoningEffort)
+}
+
+func captureResponsesEffortUsage(t *testing.T, model, body, ceiling string) ([]byte, *service.UsageLog) {
+	t.Helper()
 	upstream := newAstraProCapturedUpstream(&http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(`{"id":"resp_effort","model":"gpt-6.1-sol","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":1}}`)),
+		Body:       io.NopCloser(strings.NewReader(fmt.Sprintf(`{"id":"resp_effort","model":%q,"status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":1}}`, model))),
 	})
 	account := service.Account{
 		ID: 1, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
 		Status: service.StatusActive, Schedulable: true, Credentials: map[string]any{"api_key": "test-key"},
+	}
+	if alias := gjson.Get(body, "model").String(); alias != model {
+		account.Credentials["model_mapping"] = map[string]any{alias: model}
 	}
 	usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 1)}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
@@ -48,17 +119,20 @@ func TestOpenAIResponsesUsageReportsConfigurationUpdateEffort(t *testing.T) {
 	h := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billing,
 		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg)
 	c, rec := newAstraProFailoverContext(t, body)
+	key := c.MustGet(string(middleware.ContextKeyAPIKey)).(*service.APIKey)
+	key.Group.MaxReasoningEffort = ceiling
+	// Account-level model mapping resolves after the handler's policy pass.
+	// Supply the same group context that API key middleware sets in production.
+	key.Group.Hydrated = true
+	key.Group.Status = service.StatusActive
+	c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, key.Group))
 	h.Responses(c)
 
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	_, _, bodies := upstream.snapshot()
 	require.Len(t, bodies, 1)
-	require.Equal(t, "medium", gjson.GetBytes(bodies[0], "reasoning.effort").String())
-	require.JSONEq(t, input, gjson.GetBytes(bodies[0], "input").Raw)
 	require.Len(t, usageRepo.created, 1)
-	log := dto.UsageLogFromService(<-usageRepo.created)
-	require.NotNil(t, log.ReasoningEffort)
-	require.Equal(t, "high", *log.ReasoningEffort)
+	return bodies[0], <-usageRepo.created
 }
 
 type compatEffortPolicyUpstream struct {

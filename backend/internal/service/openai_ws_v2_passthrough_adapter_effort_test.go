@@ -47,3 +47,15 @@ func TestWSPassthroughUsageMeta_UpdateFromResponseCreate_MappedModelCandidate(t 
 	require.NotNil(t, got)
 	require.Equal(t, "max", *got, "mapped model should preserve max on multi-turn update")
 }
+
+func TestWSPassthroughUsageMeta_PersistentEffortUsesCurrentModel(t *testing.T) {
+	meta := newOpenAIWSPassthroughUsageMeta("gpt-6.3-astra", nil)
+	meta.captureRequestedReasoningEffort([]byte(`{"type":"response.create","reasoning":{"effort":"disabled"}}`))
+	require.Equal(t, "persistent", optionalStringValue(meta.requestedReasoningEffort.Load()))
+
+	meta.captureRequestedReasoningEffort([]byte(`{"type":"response.create","model":"gpt-6.2-sol","reasoning":{"effort":"disabled"}}`))
+	require.Nil(t, meta.requestedReasoningEffort.Load())
+
+	meta.captureRequestedReasoningEffort([]byte(`{"type":"response.create","model":"alias","reasoning":{"experimental":{"persistent":{}}}}`), "gpt-6.3-astra")
+	require.Equal(t, "persistent", optionalStringValue(meta.requestedReasoningEffort.Load()))
+}

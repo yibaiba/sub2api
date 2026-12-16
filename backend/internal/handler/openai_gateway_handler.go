@@ -24,6 +24,7 @@ import (
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -1088,6 +1089,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		submitResponsesUsage := func(res *service.OpenAIForwardResult) {
 			if res == nil {
 				return
+			}
+			// Only the selected account may reveal that an alias means Astra.
+			// Read the client's original selection, not the capped outbound body.
+			if astra := openai.GPT63ModelID(res.UpstreamModel); astra != "" && res.RequestedReasoningEffort == nil && openai.GPT63ModelID(reqModel) == "" {
+				res.RequestedReasoningEffort = service.CanonicalRequestedReasoningEffort(sessionHashBody, reqModel, astra)
 			}
 			stampOpenAIRequestedReasoningEffort(res, c)
 			userAgent := c.GetHeader("User-Agent")

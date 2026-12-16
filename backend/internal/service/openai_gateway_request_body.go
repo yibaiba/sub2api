@@ -1165,6 +1165,11 @@ func getOpenAIReasoningEffortFromReqBody(reqBody map[string]any, requestedModel 
 		return "", false
 	}
 
+	filter := reasoningUpdateFilter{gpt63: openai.GPT63ModelID(requestedModel) != ""}
+	if effort := filter.mapUsageOverride(reqBody); effort != "" {
+		return usageReasoningEffortForModel(effort, requestedModel), true
+	}
+
 	// Primary: reasoning.effort
 	if reasoning, ok := reqBody["reasoning"].(map[string]any); ok {
 		if effort, ok := reasoning["effort"].(string); ok {
@@ -2198,12 +2203,17 @@ func isOpenAICodexModel(model string) bool {
 }
 
 func extractOpenAIReasoningEffortFromView(view openAIRequestView, modelCandidates ...string) *string {
-	reasoningEffort := view.ReasoningEffort
+	model := firstNonEmpty(modelCandidates...)
+	filter := reasoningUpdateFilter{gpt63: openai.GPT63ModelID(model) != ""}
+	reasoningEffort := filter.usageOverride(view.body)
+	if reasoningEffort == "" {
+		reasoningEffort = view.ReasoningEffort
+	}
 	if reasoningEffort == "" {
 		reasoningEffort = view.ReasoningEffortTop
 	}
 	if reasoningEffort != "" {
-		normalized := usageReasoningEffortForModel(reasoningEffort, firstNonEmpty(modelCandidates...))
+		normalized := usageReasoningEffortForModel(reasoningEffort, model)
 		if normalized == "" {
 			return nil
 		}
@@ -2222,12 +2232,17 @@ func extractOpenAIReasoningEffortFromView(view openAIRequestView, modelCandidate
 // 非空候选；body 未携带 effort 时的模型后缀推导依次尝试每个候选——OAuth 的
 // normalizeCodexModel 会剥掉 upstreamModel 的 effort 后缀，只有原始模型名还留着。
 func extractOpenAIReasoningEffortFromBody(body []byte, modelCandidates ...string) *string {
-	reasoningEffort := strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String())
+	model := firstNonEmpty(modelCandidates...)
+	filter := reasoningUpdateFilter{gpt63: openai.GPT63ModelID(model) != ""}
+	reasoningEffort := filter.usageOverride(body)
+	if reasoningEffort == "" {
+		reasoningEffort = strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String())
+	}
 	if reasoningEffort == "" {
 		reasoningEffort = strings.TrimSpace(gjson.GetBytes(body, "reasoning_effort").String())
 	}
 	if reasoningEffort != "" {
-		normalized := usageReasoningEffortForModel(reasoningEffort, firstNonEmpty(modelCandidates...))
+		normalized := usageReasoningEffortForModel(reasoningEffort, model)
 		if normalized == "" {
 			return nil
 		}
@@ -2243,30 +2258,8 @@ func extractOpenAIReasoningEffortFromBody(body []byte, modelCandidates ...string
 
 const responsesConfigurationUpdate = "configuration_update"
 
-// Responses clients can keep the top-level effort fixed for prompt caching.
-// Each input update takes effect from its position until another sets effort.
-func latestResponsesInputEffort(body []byte) string {
-	if !bytes.Contains(body, []byte(responsesConfigurationUpdate)) && !JSONMayEscapePlainASCII(body) {
-		return ""
-	}
-	input := parseRawJSONView(body).Get("input")
-	if !input.IsArray() {
-		return ""
-	}
-	var latest string
-	input.ForEach(func(_, item gjson.Result) bool {
-		if item.Get("type").Str == responsesConfigurationUpdate {
-			if effort := strings.TrimSpace(item.Get("reasoning.effort").Str); effort != "" {
-				latest = effort
-			}
-		}
-		return true
-	})
-	return latest
-}
-
-func explicitRequestedReasoningEffortFromBody(body []byte) string {
-	if latest := latestResponsesInputEffort(body); latest != "" {
+func explicitRequestedReasoningEffortFromBody(body []byte, modelCandidates ...string) string {
+	if latest := requestedUsageOverride(body, modelCandidates); latest != "" {
 		return latest
 	}
 	if !bytes.Contains(body, []byte("reasoning")) && !bytes.Contains(body, []byte("output_config")) && !JSONMayEscapePlainASCII(body) {
@@ -2326,7 +2319,7 @@ func explicitRequestedReasoningEffortFromBody(body []byte) string {
 // CanonicalRequestedReasoningEffortWithFields 与 CanonicalRequestedReasoningEffort 语义一致，
 // 直接消费入口单次扫描已提取的顶层 effort 字段与模型名，避免对大请求体重复扫描。
 func CanonicalRequestedReasoningEffortWithFields(body []byte, reasoningEffort, reasoningEffortTop, outputConfigEffort string, modelCandidates ...string) *string {
-	raw := latestResponsesInputEffort(body)
+	raw := requestedUsageOverride(body, modelCandidates)
 	if raw == "" {
 		raw = strings.TrimSpace(reasoningEffort)
 	}
@@ -2352,7 +2345,7 @@ func CanonicalRequestedReasoningEffortWithFields(body []byte, reasoningEffort, r
 // Empty or unknown values return nil. "max" is preserved even for models that
 // later persist "xhigh".
 func CanonicalRequestedReasoningEffort(body []byte, modelCandidates ...string) *string {
-	if raw := explicitRequestedReasoningEffortFromBody(body); raw != "" {
+	if raw := explicitRequestedReasoningEffortFromBody(body, modelCandidates...); raw != "" {
 		return requestedReasoningEffortValue(raw, func() string { return gjson.GetBytes(body, "model").String() }, modelCandidates...)
 	}
 	for _, model := range modelCandidates {
@@ -3311,22 +3304,13 @@ func CanonicalRequestedReasoningEffortFromReqBody(reqBody map[string]any, modelC
 			raw = strings.TrimSpace(effort)
 		}
 	}
-	items, _ := reqBody["input"].([]any)
-	for i := len(items) - 1; i >= 0; i-- {
-		item, _ := items[i].(map[string]any)
-		if item["type"] == responsesConfigurationUpdate {
-			reasoning, _ := item["reasoning"].(map[string]any)
-			if effort, _ := reasoning["effort"].(string); strings.TrimSpace(effort) != "" {
-				raw = effort
-				break
-			}
-		}
+	model, _ := reqBody["model"].(string)
+	filter := reasoningUpdateFilter{requested: true, gpt63: hasGPT63Candidate(modelCandidates) || openai.GPT63ModelID(model) != ""}
+	if latest := filter.mapUsageOverride(reqBody); latest != "" {
+		raw = latest
 	}
 	if raw != "" {
-		return requestedReasoningEffortValue(raw, func() string {
-			model, _ := reqBody["model"].(string)
-			return model
-		}, modelCandidates...)
+		return requestedReasoningEffortValue(raw, func() string { return model }, modelCandidates...)
 	}
 	return CanonicalRequestedReasoningEffort(nil, modelCandidates...)
 }
@@ -3360,17 +3344,10 @@ func usageReasoningEffortForModel(raw, model string) string {
 // GPT-6.3 Persistent request is labeled when any model candidate (or the body
 // model, read only in that case) is GPT-6.3. Other unknown values stay nil.
 func requestedReasoningEffortValue(raw string, bodyModel func() string, modelCandidates ...string) *string {
-	if strings.EqualFold(strings.TrimSpace(raw), "disabled") {
-		for _, model := range modelCandidates {
-			if isGPT63PersistentEffort(model, raw) {
-				value := gpt63PersistentUsageEffort
-				return &value
-			}
-		}
-		if bodyModel != nil && isGPT63PersistentEffort(bodyModel(), raw) {
-			value := gpt63PersistentUsageEffort
-			return &value
-		}
+	if strings.EqualFold(strings.TrimSpace(raw), persistentUsageWireEffort) &&
+		(hasGPT63Candidate(modelCandidates) || (bodyModel != nil && isGPT63PersistentEffort(bodyModel(), raw))) {
+		value := gpt63PersistentUsageEffort
+		return &value
 	}
 	return optionalTrimmedStringPtr(normalizeReasoningEffortMappingSource(raw))
 }

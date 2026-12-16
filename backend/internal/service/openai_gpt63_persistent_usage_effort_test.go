@@ -19,6 +19,9 @@ func TestGPT63PersistentForwardedUsageEffort(t *testing.T) {
 		want       string
 	}{
 		{"nested effort", `{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled"},"input":"hi"}`, []string{"gpt-6.3-astra"}, "persistent"},
+		{"official object", `{"reasoning":{"experimental":{"persistent":{}}}}`, []string{"gpt-6.3-astra"}, "persistent"},
+		{"switch to fixed", `{"reasoning":{"experimental":{"persistent":{}}},"input":[{"type":"configuration_update","reasoning":{"effort":"high"}}]}`, []string{"gpt-6.3-astra"}, "high"},
+		{"other family", `{"reasoning":{"experimental":{"persistent":{}}}}`, []string{"gpt-6.2-sol"}, ""},
 		{"flat effort", `{"model":"gpt-6.3-astra","reasoning_effort":"disabled","input":"hi"}`, []string{"gpt-6.3-astra"}, "persistent"},
 		{"case and spaces", `{"model":"gpt-6.3-astra","reasoning":{"effort":" Disabled "},"input":"hi"}`, []string{"gpt-6.3-astra"}, "persistent"},
 		{"mapped alias uses upstream model", `{"model":"public","reasoning":{"effort":"disabled"},"input":"hi"}`, []string{"gpt-6.3-astra", "public"}, "persistent"},
@@ -56,6 +59,8 @@ func TestGPT63PersistentRequestedUsageEffort(t *testing.T) {
 		want       string
 	}{
 		{"top-level persistent", `{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled"},"input":"hi"}`, []string{"gpt-6.3-astra"}, "persistent"},
+		{"escaped official object", `{"model":"gpt-6.3-astra","reasoning":{"experimental":{"pers\u0069stent":{}}}}`, nil, "persistent"},
+		{"mapped official update", `{"model":"public","reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"experimental":{"persistent":{}}}}]}`, []string{"public", "gpt-6.3-astra"}, "persistent"},
 		{"configuration update switches to persistent", `{"model":"gpt-6.3-astra","reasoning":{"effort":"low"},"input":[{"role":"user","content":"go"},{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}`, []string{"gpt-6.3-astra"}, "persistent"},
 		{"configuration update switches back", `{"model":"gpt-6.3-astra","reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"type":"configuration_update","reasoning":{"effort":"high"}}]}`, []string{"gpt-6.3-astra"}, "high"},
 		{"body model when no candidate", `{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled"},"input":"hi"}`, nil, "persistent"},
