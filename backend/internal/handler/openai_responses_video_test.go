@@ -3,12 +3,14 @@
 package handler
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -89,6 +91,13 @@ func TestResponsesVideoReadClientReplay(t *testing.T) {
 
 				// Stateless clients replay each returned call and its matching output.
 				history := []string{message}
+				// Only transformed OAuth requests add a cacheable developer prefix.
+				prefix := ""
+				if accountType == service.AccountTypeOAuth && !passthrough {
+					base, err := json.Marshal(strings.TrimSpace(openai.CodexBaseInstructionsForModel("gpt-6.3-astra")))
+					require.NoError(t, err)
+					prefix = fmt.Sprintf(`{"type":"message","role":"developer","content":[{"type":"input_text","text":%s}]},`, base)
+				}
 				for turn, step := range []struct{ expected, reply string }{
 					{metadataCall, metadataOutput},
 					{readCall, readOutput},
@@ -105,7 +114,7 @@ func TestResponsesVideoReadClientReplay(t *testing.T) {
 					require.Len(t, bodies, turn+1)
 					require.Equal(t, endpoint, urls[turn])
 					require.JSONEq(t, tools, gjson.GetBytes(bodies[turn], "tools").Raw)
-					require.JSONEq(t, input, gjson.GetBytes(bodies[turn], "input").Raw)
+					require.JSONEq(t, "["+prefix+strings.Join(history, ",")+"]", gjson.GetBytes(bodies[turn], "input").Raw)
 					item := gjson.GetBytes(rec.Body.Bytes(), "output.0").Raw
 					require.JSONEq(t, step.expected, item)
 					if step.reply != "" {
